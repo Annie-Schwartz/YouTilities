@@ -339,7 +339,140 @@ s_Symbol/;MemberQ[vars,Unevaluated@s]:>With[{eval=Extract[ls,First@Position[vars
 
 
 (* ::Input::Initialization:: *)
-ClearAll[Benchmark,BenchmarkOutput]
+ClearAll[Benchmark,BenchmarkSaved,BenchmarkClear,BenchmarkOutput]
+BenchmarkSaved=<||>;
+(* todo I think this should be right? but not 100% sure *)
+BenchmarkClear[name_String,fns_:All]:=Block[{loaded},
+If[fns===All,
+KeyDropFrom[BenchmarkSaved,name],
+BenchmarkSaved[name]=KeySelect[BenchmarkSaved[name],!MemberQ[Flatten@{fns},#[[1,1]]]&]
+];
+loaded=load["benchmark_"<>name];
+If[MatchQ[loaded,_Association],
+cache[BenchmarkSaved,"benchmark_"<>name]
+];
+]
+Benchmark::usage="Benchmark parameters:
+name: Unique name for this benchmark. Used for saving data between runs. If SaveResults is Permanent, this MUST BE a legal file name, or permanent caching will not work.
+fns: 
+ns:
+initializer: function that takes n and creates the common object that is input to each fn (often some n\[Times]n matrix)
+Timer: RepeatedTiming|AbsoluteTiming (or other function that times something & has same output shape)
+NLimits: Association with key for the fns, giving the max n values that that fn is timed for (so that slow implementations don't have to be timed for as large system sizes)
+SaveResults: Automatic|Temporary|Permanent. Save to a variable in this notebook session, or to a file?
+";
+(* todo normalize name so it doesn't have to be a legal file name *)
+Benchmark[name_String,fns_List,ns_,initializer_:Automatic,OptionsPattern[{Timer->RepeatedTiming,NLimits-><||>,SaveResults->Automatic,RefImpl->None,CorrectTest->None}]]:=Module[{
+inputs=(initializer/.Automatic->Identity)/@ns,
+timer=OptionValue[Timer],
+nLimits=OptionValue[NLimits],
+refImpl=OptionValue[RefImpl],
+correctTest=OptionValue[CorrectTest],
+saveMode,BenchmarkKey,
+saved,loaded,
+nIdx,fnIdx,
+timings,outputs,corrects
+},
+(* optional argument handling & fn definitions *)
+saveMode=OptionValue[SaveResults]/.Automatic->Switch[timer,
+RepeatedTiming,Permanent,
+AbsoluteTiming,Temporary,
+_,Throw["For a custom timer (i.e. neither RepeatedTiming nor AbsoluteTiming), SaveResults has to be specified as either Temporary or Permanent"]
+];
+(* set correctTest to Equal if needed *)
+If[refImpl=!=None&&correctTest==None,correctTest=Equal];
+BenchmarkKey[nIdx_,fnIdx_]:=With[{fn=fns[[fnIdx]]},Key@{fn,Hash@{Information[fn],inputs[[nIdx]],ns[[nIdx]],(*refImpl,correctTest,*)timer}}];
+
+(* load any saved results *)
+(* load local first, since that will be present even when it is being stored permanently *)
+saved=Lookup[BenchmarkSaved,name,<||>];
+If[saved===<||>&&saveMode===Permanent,
+(* load saved data *)
+loaded=load["benchmark_"<>name];
+If[MatchQ[loaded,_Association],saved=loaded]
+];
+
+(* benchmark new functions/definitions *)
+(* timings, outputs, corrects are lists of Length@ns lists of Length@fns values *)
+(* todo: make this faster when loading saved data? *)
+{timings,outputs(*,corrects*)}=Transpose[table[
+(* make sure this is within limits *)
+If[ns[[nIdx]]<=Lookup[nLimits,fnIdx,\[Infinity]],
+(* if fn,n in saved, use that *)
+saved[BenchmarkKey[nIdx,fnIdx]]/.Missing["KeyAbsent",_]:>timer[fns[[fnIdx]][inputs[[nIdx]]]](*~Join~{None}*),
+{None,None(*,None*)}
+],
+{nIdx,Length@ns},
+{fnIdx,Length@fns}
+],{2,3,1}];
+
+(* error checking *)
+(* has to be after outputs are calculated for RefImpl purposes *)
+corrects=table[
+Which[
+(* make sure this is within limits *)
+ns[[nIdx]]>Lookup[nLimits,fnIdx,\[Infinity]],None,
+(* if correct is saved, use that *)
+(*corre cts[[nIdx,fnIdx]]=!=None,corrects[[nIdx,fnIdx]],*)
+(* apply CorrectTest (or == by default) to each output compared to RefImpl *)
+refImpl=!=None,outputs[[nIdx,fnIdx]]/.out:Except[None]:>correctTest[outputs[[nIdx,refImpl]],out],
+(* apply CorrectTest to each output to test correctness *)
+correctTest=!=None,outputs[[nIdx,fnIdx]]/.out:Except[None]:>correctTest[out],
+True,None
+],
+{nIdx,Length@ns},
+{fnIdx,Length@fns}
+];
+
+(* save results *)
+Do[
+If[ns[[nIdx]]<=Lookup[nLimits,fnIdx,\[Infinity]],
+saved[BenchmarkKey[nIdx,fnIdx]]={timings[[nIdx,fnIdx]],outputs[[nIdx,fnIdx]](*,corrects[[nIdx,fnIdx]]*)},
+],
+{nIdx,Length@ns},
+{fnIdx,Length@fns}
+];
+BenchmarkSaved[name]=saved;
+If[saveMode===Permanent,
+cache[saved,"benchmark_"<>name]
+];
+
+(* return results in some sort of nice format *)
+BenchmarkOutput[name,ns,fns,timings,outputs,corrects]
+]
+Format[BenchmarkOutput[name_,ns_,fns_,timings_,outputs_,corrects_]]:=If[ContainsNone[Flatten@corrects,{False}],
+BenchmarkOutput[name,ns,fns,timings,outputs,corrects]["plot"],
+"Some functions gave incorrect answers. Use [\"errors\"] for more info, or [\"plot\"] to view the timings plot with error points highlighted in red."
+]
+BenchmarkOutput[name_,ns_,fns_,timings_,outputs_,corrects_][idx_Integer/;1<=idx<=3]:=Switch[idx,
+1,timings,
+2,outputs,
+3,corrects
+]
+BenchmarkOutput[name_,ns_,fns_,timings_,outputs_,corrects_][mode_String,args___]:=Switch[ToLowerCase@mode,
+"fns",fns,
+"ns",ns,
+"timings",timings,
+"outputs",outputs,
+"errors"|"corrects",corrects,
+"plot",Module[{points},
+points=Table[
+If[corrects[[nIdx,fnIdx]]===False,
+Style[{ns[[nIdx]],timings[[nIdx,fnIdx]]},Red],
+{ns[[nIdx]],timings[[nIdx,fnIdx]]}
+],
+{fnIdx,Length@fns},
+{nIdx,Length@ns}
+];
+ListLogLogPlot[points,PlotRange->All,PlotLabel->"Benchmarking: "<>name,AxesLabel->{"n","time (seconds)"},PlotLegends->fns,Joined->True,Mesh->All,ImageSize->Large,args]
+],
+"errors","TODO!",
+_,"todo?"
+]
+
+
+(* ::Input::Initialization:: *)
+(*ClearAll[Benchmark,BenchmarkOutput]
 Benchmark[fns_List,ns_List,OptionsPattern[{InputFromN->Identity,Timer->RepeatedTiming,RefImpl->1,CorrectTest->None,NLimits-><||>}]]:=Module[{
 inputFromN=OptionValue[InputFromN],
 refImpl=OptionValue[RefImpl],
@@ -425,7 +558,7 @@ Join[{"Correct"},dropAll[fns,fnsDrop]]
 Join[{dropAll[outputs[[refImpl]],nsDrop]},mask\[Transpose]]
 ]
 ]
-]
+]*)
 
 
 (* ::Input::Initialization:: *)
