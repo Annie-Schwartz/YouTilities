@@ -136,7 +136,7 @@ insertGradient[name_,gradColors_]:=If[
 		];
 	)
 ]
-Module[{data,names,colors},
+LoadPrideFlags[]:=Module[{data,names,colors},
 	data=Import["https://raw.githubusercontent.com/Annie-Schwartz/YouTilities/master/flags.tsv","TSV","Numeric"->False];
 	names=#<>"Flag"&/@data[[;;,1]];
 	colors=Map[RGBColor["#"<>#]&,data[[;;,2;;]],{2}];
@@ -427,7 +427,7 @@ True,None
 (* save results *)
 Do[
 If[ns[[nIdx]]<=Lookup[nLimits,fnIdx,\[Infinity]],
-saved[BenchmarkKey[nIdx,fnIdx]]={timings[[nIdx,fnIdx]],outputs[[nIdx,fnIdx]](*,corrects[[nIdx,fnIdx]]*)},
+saved[BenchmarkKey[nIdx,fnIdx]]={timings[[nIdx,fnIdx]],outputs[[nIdx,fnIdx]](*,corrects[[nIdx,fnIdx]]*)}
 ],
 {nIdx,Length@ns},
 {fnIdx,Length@fns}
